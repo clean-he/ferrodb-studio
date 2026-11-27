@@ -1,0 +1,14 @@
+node_modules/
+dist/
+app/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+*.log
+.DS_Store
+Thumbs.db
+*.key
+*.sig
+*.db
+*.db-shm
+*.db-wal
