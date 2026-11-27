@@ -5,7 +5,7 @@
 ## 支持数据库与核心能力
 
 - **5 大数据库引擎（Rust 原生异步驱动）**
-  - **SQLite**：内置开箱即用的 `sample_ecommerce.db` 示例库
+  - **SQLite**：本地 SQLite 数据库文件浏览、查询与表结构管理
   - **MySQL / MariaDB**
   - **PostgreSQL**
   - **Redis**（Key 模式扫描、结构化详情查看/编辑、实时 RESP3 命令终端）

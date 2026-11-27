@@ -369,7 +369,10 @@ export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
   };
 
   const quickSnippets = useMemo(() => {
-    const firstTbl = objectTree?.databases?.[0]?.tables?.[0]?.name || 'orders';
+    const dbNode =
+      objectTree?.databases.find((d) => d.name === database) ?? objectTree?.databases?.[0];
+    const firstTbl = dbNode?.tables?.[0]?.name;
+    if (!firstTbl) return [];
     return [
       {
         label: `查询 ${firstTbl}`,
@@ -380,7 +383,7 @@ export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
         sql: `SELECT COUNT(*) AS total_rows\nFROM ${firstTbl};`,
       },
     ];
-  }, [objectTree]);
+  }, [objectTree, database]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">

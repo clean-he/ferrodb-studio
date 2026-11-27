@@ -140,8 +140,7 @@ export const App: React.FC = () => {
             });
           } else {
             const db = tree.databases[0];
-            const firstTbl =
-              db?.tables.find((t) => t.name === 'orders') ?? db?.tables[0];
+            const firstTbl = db?.tables[0];
             if (db && firstTbl) {
               openOrFocusTab({
                 id: `data:${conn.id}:${db.name}:${firstTbl.name}`,
@@ -164,7 +163,7 @@ export const App: React.FC = () => {
     [connectedIds, notify, openOrFocusTab],
   );
 
-  // Initial startup load + auto-connect sample database
+  // Initial startup load of saved connections
   useEffect(() => {
     let mounted = true;
     api
@@ -172,16 +171,12 @@ export const App: React.FC = () => {
       .then((list) => {
         if (!mounted) return;
         setConnections(list);
-        if (list.length > 0) {
-          connectAndOpen(list[0], true);
-        }
       })
       .catch((err) => notify(`初始化连接列表失败: ${String(err)}`, true));
     return () => {
       mounted = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [notify]);
 
   // Global Ctrl+K shortcut + suppress default WebView2 browser context menu
   useEffect(() => {

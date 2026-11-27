@@ -1,11 +1,9 @@
 use crate::crypto::VaultCrypto;
-use crate::models::{ConnectionConfig, ConnectionInput, DbDriver, EnvKind, QueryHistoryEntry};
+use crate::models::{ConnectionConfig, ConnectionInput, QueryHistoryEntry};
 use anyhow::Result;
 use chrono::Utc;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use uuid::Uuid;
 
 pub struct AppStorage {
@@ -32,30 +30,29 @@ impl AppStorage {
         self.data_dir.join("history.json")
     }
 
-    pub async fn ensure_seeded(&self) -> Result<()> {
-        let sample_db_path = self.data_dir.join("sample_ecommerce.db");
-        if !sample_db_path.exists() {
-            seed_sample_sqlite_db(&sample_db_path).await?;
+    /// Clean up legacy auto-seeded sample SQLite DB and sample connection entry while keeping real user connections intact.
+    pub fn cleanup_legacy_sample(&self) -> Result<()> {
+        for filename in [
+            "sample_ecommerce.db",
+            "sample_ecommerce.db-wal",
+            "sample_ecommerce.db-shm",
+        ] {
+            let p = self.data_dir.join(filename);
+            if p.exists() {
+                let _ = fs::remove_file(p);
+            }
         }
 
-        if !self.connections_file().exists() {
-            let default_conn = ConnectionConfig {
-                id: "conn-sample-sqlite".to_string(),
-                name: "本地示例库 (sample_ecommerce.db)".to_string(),
-                group: "本地开发".to_string(),
-                driver: DbDriver::Sqlite,
-                env: EnvKind::Dev,
-                host: None,
-                port: None,
-                database: Some("main".to_string()),
-                username: None,
-                password: None,
-                file_path: Some(sample_db_path.to_string_lossy().to_string()),
-                use_tls: false,
-                ssh: None,
-                created_at: Utc::now().to_rfc3339(),
-            };
-            self.write_connections_raw(&[default_conn])?;
+        if self.connections_file().exists() {
+            let items = self.list_connections()?;
+            let original_len = items.len();
+            let filtered: Vec<ConnectionConfig> = items
+                .into_iter()
+                .filter(|c| c.id != "conn-sample-sqlite")
+                .collect();
+            if filtered.len() != original_len {
+                self.write_connections_raw(&filtered)?;
+            }
         }
         Ok(())
     }
@@ -180,103 +177,4 @@ impl AppStorage {
         fs::write(self.history_file(), "[]")?;
         Ok(())
     }
-}
-
-pub async fn seed_sample_sqlite_db(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let url = format!("sqlite://{}?mode=rwc", path.to_string_lossy());
-    let opts = SqliteConnectOptions::from_str(&url)?.create_if_missing(true);
-    let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await?;
-
-    let statements = [
-        r#"CREATE TABLE IF NOT EXISTS categories (
-            category_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE,
-            description TEXT
-        );"#,
-        r#"CREATE TABLE IF NOT EXISTS customers (
-            customer_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            full_name TEXT NOT NULL,
-            email TEXT NOT NULL UNIQUE,
-            tier TEXT NOT NULL DEFAULT 'STANDARD',
-            city TEXT,
-            ltv_cny REAL NOT NULL DEFAULT 0.0
-        );"#,
-        r#"CREATE TABLE IF NOT EXISTS products (
-            sku TEXT PRIMARY KEY,
-            category_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            price REAL NOT NULL,
-            stock INTEGER NOT NULL DEFAULT 0,
-            FOREIGN KEY (category_id) REFERENCES categories(category_id)
-        );"#,
-        r#"CREATE TABLE IF NOT EXISTS orders (
-            order_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            order_no TEXT NOT NULL UNIQUE,
-            customer_id INTEGER NOT NULL,
-            amount_cny REAL NOT NULL,
-            status TEXT NOT NULL DEFAULT 'PAID',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (customer_id) REFERENCES customers(customer_id)
-        );"#,
-        r#"CREATE TABLE IF NOT EXISTS order_items (
-            item_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            order_id INTEGER NOT NULL,
-            sku TEXT NOT NULL,
-            qty INTEGER NOT NULL,
-            unit_price REAL NOT NULL,
-            FOREIGN KEY (order_id) REFERENCES orders(order_id)
-        );"#,
-        r#"CREATE INDEX IF NOT EXISTS idx_orders_status_dt ON orders(status, created_at);"#,
-        r#"CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);"#,
-        r#"CREATE VIEW IF NOT EXISTS v_monthly_revenue AS
-            SELECT substr(created_at, 1, 7) AS month,
-                   COUNT(*) AS orders_cnt,
-                   ROUND(SUM(amount_cny), 2) AS gmv_cny,
-                   ROUND(AVG(amount_cny), 2) AS avg_ticket
-            FROM orders
-            GROUP BY substr(created_at, 1, 7);"#,
-        r#"INSERT OR IGNORE INTO categories (category_id, name, description) VALUES
-            (1, '外设硬件', '客制化机械键盘与精密输入设备'),
-            (2, '音频设备', '桌面级解码耳放与监听音箱'),
-            (3, '桌面照明', '护眼工业风桌面台灯与氛围灯'),
-            (4, '连接配件', '雷电扩展坞与高速编织线材');"#,
-        r#"INSERT OR IGNORE INTO customers (customer_id, full_name, email, tier, city, ltv_cny) VALUES
-            (201, '林知夏', 'zhixia.lin@example.com', 'BLACK_CARD', '杭州', 18420.00),
-            (202, '陈默然', 'moran.chen@example.com', 'GOLD', '上海', 6150.50),
-            (203, '周星澜', 'xinglan.zhou@example.com', 'BLACK_CARD', '深圳', 29300.00),
-            (204, '苏晚晴', 'wanqing.su@example.com', 'SILVER', '北京', 3490.00),
-            (205, '顾长风', 'changfeng.gu@example.com', 'GOLD', '成都', 8920.00),
-            (206, '沈清秋', 'qingqiu.shen@example.com', 'BLACK_CARD', '南京', 15680.00);"#,
-        r#"INSERT OR IGNORE INTO products (sku, category_id, title, price, stock) VALUES
-            ('FER-KEY-01', 1, '机械键盘 Field-75', 1299.00, 42),
-            ('FER-AMP-02', 2, '桌面 DAC 解码器', 2150.00, 16),
-            ('FER-LAMP-03', 3, '工业台灯 Brass-L', 458.50, 89),
-            ('FER-HUB-04', 4, '雷电4 扩展坞 Pro', 890.00, 31),
-            ('FER-MIC-05', 2, '电容桌面麦克风 Studio', 1680.00, 24);"#,
-        r#"INSERT OR IGNORE INTO orders (order_id, order_no, customer_id, amount_cny, status, created_at) VALUES
-            (1001, 'ORD-2026-8801', 201, 1299.00, 'SHIPPED', '2026-10-18 09:14:22'),
-            (1002, 'ORD-2026-8802', 202, 458.50, 'COMPLETED', '2026-10-22 11:05:49'),
-            (1003, 'ORD-2026-8803', 203, 3420.00, 'COMPLETED', '2026-11-04 14:32:10'),
-            (1004, 'ORD-2026-8804', 204, 189.00, 'REFUNDED', '2026-11-11 17:48:03'),
-            (1005, 'ORD-2026-8805', 205, 890.00, 'PAID', '2026-11-25 08:21:15'),
-            (1006, 'ORD-2026-8806', 206, 2150.00, 'SHIPPED', '2026-11-26 10:09:44'),
-            (1007, 'ORD-2026-8807', 201, 1680.00, 'PAID', '2026-11-27 09:35:18');"#,
-        r#"INSERT OR IGNORE INTO order_items (item_id, order_id, sku, qty, unit_price) VALUES
-            (1, 1001, 'FER-KEY-01', 1, 1299.00),
-            (2, 1002, 'FER-LAMP-03', 1, 458.50),
-            (3, 1003, 'FER-AMP-02', 1, 2150.00),
-            (4, 1003, 'FER-KEY-01', 1, 1270.00),
-            (5, 1005, 'FER-HUB-04', 1, 890.00),
-            (6, 1006, 'FER-AMP-02', 1, 2150.00),
-            (7, 1007, 'FER-MIC-05', 1, 1680.00);"#,
-    ];
-
-    for sql in statements {
-        sqlx::query(sql).execute(&pool).await?;
-    }
-    pool.close().await;
-    Ok(())
 }
