@@ -193,32 +193,39 @@ impl SqlDatabaseDriver for MysqlDriver {
                 .collect()
         };
 
-        let mut databases = Vec::new();
-        for db in db_names {
-            let rows: Vec<(String, String, Option<i64>)> = sqlx::query_as(
-                "SELECT CAST(TABLE_NAME AS CHAR), IF(TABLE_TYPE = 'VIEW', 'view', 'table'), CAST(TABLE_ROWS AS SIGNED) \
-                 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_TYPE, TABLE_NAME",
-            )
-            .bind(&db)
-            .fetch_all(&self.pool)
-            .await?;
-
-            let tables = rows
-                .into_iter()
-                .map(|(name, kind, row_estimate)| TableObject {
-                    name,
-                    kind,
-                    row_estimate,
-                })
-                .collect();
-            databases.push(DatabaseNode { name: db, tables });
-        }
+        let databases = db_names
+            .into_iter()
+            .map(|name| DatabaseNode {
+                name,
+                tables: Vec::new(),
+                tables_loaded: false,
+            })
+            .collect();
 
         Ok(ObjectTree {
             connection_id: connection_id.to_string(),
             driver: DbDriver::Mysql,
             databases,
         })
+    }
+
+    async fn list_database_tables(&self, database: &str) -> Result<Vec<TableObject>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT CAST(TABLE_NAME AS CHAR), IF(TABLE_TYPE = 'VIEW', 'view', 'table') \
+             FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_TYPE, TABLE_NAME",
+        )
+        .bind(database)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(name, kind)| TableObject {
+                name,
+                kind,
+                row_estimate: None,
+            })
+            .collect())
     }
 
     async fn get_table_schema(&self, database: Option<&str>, table_name: &str) -> Result<TableSchema> {
@@ -320,8 +327,33 @@ impl SqlDatabaseDriver for MysqlDriver {
             .map(|w| format!(" WHERE {w}"))
             .unwrap_or_default();
 
-        let count_sql = format!("SELECT COUNT(*) FROM {qtable}{where_sql}");
-        let total: i64 = sqlx::query_scalar(&count_sql).fetch_one(&self.pool).await?;
+        let mut fast_total: Option<i64> = None;
+        if where_sql.is_empty() {
+            if let Some(db) = self.resolve_db(req.database.as_deref()) {
+                let est: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+                    "SELECT CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                )
+                .bind(db)
+                .bind(&req.table_name)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+                if let Some(n) = est {
+                    if n >= 50_000 {
+                        fast_total = Some(n);
+                    }
+                }
+            }
+        }
+        let total: i64 = match fast_total {
+            Some(n) => n,
+            None => {
+                let count_sql = format!("SELECT COUNT(*) FROM {qtable}{where_sql}");
+                sqlx::query_scalar(&count_sql).fetch_one(&self.pool).await?
+            }
+        };
 
         let order_sql = if let Some(sc) = req.sort_column.as_deref().filter(|s| !s.is_empty()) {
             let dir = if req.sort_dir.as_deref().map(|d| d.eq_ignore_ascii_case("desc")).unwrap_or(false) {

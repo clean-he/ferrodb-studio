@@ -227,50 +227,52 @@ impl SqlDatabaseDriver for MssqlDriver {
             db_names.push("master".to_string());
         }
 
-        let mut databases = Vec::with_capacity(db_names.len());
-        for db in &db_names {
-            if Self::use_db(&mut c, db).await.is_err() {
-                continue;
-            }
-            let tables = match c
-                .query(
-                    "SELECT TABLE_SCHEMA, TABLE_NAME, CASE WHEN TABLE_TYPE = 'VIEW' THEN 'view' ELSE 'table' END \
-                     FROM INFORMATION_SCHEMA.TABLES ORDER BY TABLE_SCHEMA, TABLE_TYPE, TABLE_NAME",
-                    &[],
-                )
-                .await
-            {
-                Ok(stream) => match stream.into_first_result().await {
-                    Ok(rows) => rows
-                        .into_iter()
-                        .filter_map(|r| {
-                            let schema = r.try_get::<&str, _>(0).ok()??;
-                            let name = r.try_get::<&str, _>(1).ok()??;
-                            let kind = r.try_get::<&str, _>(2).ok()??;
-                            Some(TableObject {
-                                name: format!("{schema}.{name}"),
-                                kind: kind.to_string(),
-                                row_estimate: None,
-                            })
-                        })
-                        .collect(),
-                    Err(_) => Vec::new(),
-                },
-                Err(_) => Vec::new(),
-            };
-            databases.push(DatabaseNode {
-                name: db.clone(),
-                tables,
-            });
-        }
-
-        let _ = Self::use_db(&mut c, self.default_db.as_deref().unwrap_or("master")).await;
+        let databases = db_names
+            .into_iter()
+            .map(|name| DatabaseNode {
+                name,
+                tables: Vec::new(),
+                tables_loaded: false,
+            })
+            .collect();
 
         Ok(ObjectTree {
             connection_id: connection_id.to_string(),
             driver: DbDriver::Mssql,
             databases,
         })
+    }
+
+    async fn list_database_tables(&self, database: &str) -> Result<Vec<TableObject>> {
+        let mut c = self.client.lock().await;
+        Self::use_db(&mut c, database).await?;
+        let rows = c
+            .query(
+                "SELECT CAST(s.name AS NVARCHAR(256)), CAST(o.name AS NVARCHAR(256)), \
+                 CASE WHEN o.type = 'V' THEN 'view' ELSE 'table' END \
+                 FROM sys.objects o \
+                 JOIN sys.schemas s ON o.schema_id = s.schema_id \
+                 WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 \
+                 ORDER BY CASE WHEN o.type = 'V' THEN 1 ELSE 0 END, s.name, o.name",
+                &[],
+            )
+            .await?
+            .into_first_result()
+            .await?;
+
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let schema = r.try_get::<&str, _>(0).ok()??;
+                let name = r.try_get::<&str, _>(1).ok()??;
+                let kind = r.try_get::<&str, _>(2).ok()??;
+                Some(TableObject {
+                    name: format!("{schema}.{name}"),
+                    kind: kind.to_string(),
+                    row_estimate: None,
+                })
+            })
+            .collect())
     }
 
     async fn get_table_schema(&self, database: Option<&str>, table_name: &str) -> Result<TableSchema> {
@@ -369,16 +371,40 @@ impl SqlDatabaseDriver for MssqlDriver {
         if let Some(db) = self.resolve_db(req.database.as_deref()) {
             Self::use_db(&mut c, db).await?;
         }
-        let count_rows = c
-            .query(format!("SELECT CAST(COUNT(*) AS BIGINT) FROM {qtable}{where_sql}"), &[])
-            .await?
-            .into_first_result()
-            .await?;
-        let total = count_rows
-            .first()
-            .and_then(|r| r.try_get::<i64, _>(0).ok().flatten())
-            .unwrap_or(0)
-            .max(0) as u64;
+        let (schema_part, table_only) = self.split_schema_table(&req.table_name);
+        let mut fast_total: Option<i64> = None;
+        if where_sql.is_empty() {
+            if let Ok(stream) = c
+                .query(
+                    "SELECT CAST(SUM(p.rows) AS BIGINT) \
+                     FROM sys.partitions p \
+                     JOIN sys.objects o ON p.object_id = o.object_id \
+                     JOIN sys.schemas s ON o.schema_id = s.schema_id \
+                     WHERE s.name = @P1 AND o.name = @P2 AND o.type = 'U' AND p.index_id IN (0, 1)",
+                    &[&schema_part, &table_only],
+                )
+                .await
+            {
+                if let Ok(rows) = stream.into_first_result().await {
+                    fast_total = rows.first().and_then(|r| r.try_get::<i64, _>(0).ok().flatten());
+                }
+            }
+        }
+        let total = match fast_total {
+            Some(n) => n.max(0) as u64,
+            None => {
+                let count_rows = c
+                    .query(format!("SELECT CAST(COUNT(*) AS BIGINT) FROM {qtable}{where_sql}"), &[])
+                    .await?
+                    .into_first_result()
+                    .await?;
+                count_rows
+                    .first()
+                    .and_then(|r| r.try_get::<i64, _>(0).ok().flatten())
+                    .unwrap_or(0)
+                    .max(0) as u64
+            }
+        };
 
         let order_sql = if let Some(sc) = req.sort_column.as_deref().filter(|s| !s.is_empty()) {
             let dir = if req.sort_dir.as_deref().map(|d| d.eq_ignore_ascii_case("desc")).unwrap_or(false) {

@@ -198,6 +198,9 @@ async fn sqlite_end_to_end_crud_ddl_and_transfer() {
     assert!(tables.iter().any(|t| t.name == "items" && t.kind == "table"));
     assert!(tables.iter().any(|t| t.name == "v_items" && t.kind == "view"));
 
+    let db_tables = drv.list_database_tables("main").await.unwrap();
+    assert!(db_tables.iter().any(|t| t.name == "items" && t.kind == "table"));
+
     // Insert + Update + Delete inside transaction
     let mut insert_vals = Map::new();
     insert_vals.insert("code".into(), json!("ITM-1"));

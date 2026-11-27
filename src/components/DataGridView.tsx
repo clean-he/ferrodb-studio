@@ -82,24 +82,33 @@ export const DataGridView: React.FC<DataGridViewProps> = ({
   const [editing, setEditing] = useState<EditingCell | null>(null);
   const editCancelledRef = useRef(false);
 
+  const loadSchema = useCallback(async () => {
+    try {
+      const schemaRes = await api.getTableSchema(conn.id, database, tableName);
+      setSchema(schemaRes);
+    } catch {
+      // Schema fetch is optional; fetchTablePage still provides column metadata
+    }
+  }, [conn.id, database, tableName]);
+
+  useEffect(() => {
+    void loadSchema();
+  }, [loadSchema]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [pageRes, schemaRes] = await Promise.all([
-        api.fetchTablePage({
-          connectionId: conn.id,
-          database,
-          tableName,
-          page,
-          pageSize,
-          sortColumn: sortCol,
-          sortDir,
-          whereClause: appliedWhere || null,
-        }),
-        api.getTableSchema(conn.id, database, tableName).catch(() => null),
-      ]);
+      const pageRes = await api.fetchTablePage({
+        connectionId: conn.id,
+        database,
+        tableName,
+        page,
+        pageSize,
+        sortColumn: sortCol,
+        sortDir,
+        whereClause: appliedWhere || null,
+      });
       setResult(pageRes);
-      if (schemaRes) setSchema(schemaRes);
       setDirtyCells({});
       setInsertedRows([]);
       setDeletedRowIndices(new Set());
@@ -455,7 +464,14 @@ export const DataGridView: React.FC<DataGridViewProps> = ({
             <span>{selectedRows.size > 0 ? `删除 (${selectedRows.size})` : '删除'}</span>
           </button>
 
-          <button type="button" onClick={loadData} className="btn-ferro">
+          <button
+            type="button"
+            onClick={() => {
+              void loadSchema();
+              void loadData();
+            }}
+            className="btn-ferro"
+          >
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
             <span>刷新</span>
           </button>

@@ -16,6 +16,7 @@ import type {
   RedisKeyDetail,
   RedisKeyItem,
   RowMutation,
+  TableObject,
   TableSchema,
   TestConnectionResult,
   TransferFormat,
@@ -29,6 +30,8 @@ export const api = {
   connectSession: (connectionId: string) => invoke<ObjectTree>('connect_session', { connectionId }),
   disconnectSession: (connectionId: string) => invoke<void>('disconnect_session', { connectionId }),
   listObjectTree: (connectionId: string) => invoke<ObjectTree>('list_object_tree', { connectionId }),
+  listDatabaseTables: (connectionId: string, database: string) =>
+    invoke<TableObject[]>('list_database_tables', { connectionId, database }),
 
   fetchTablePage: (req: {
     connectionId: string;

@@ -105,11 +105,17 @@ pub struct TableObject {
     pub row_estimate: Option<i64>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseNode {
     pub name: String,
     pub tables: Vec<TableObject>,
+    #[serde(default = "default_true")]
+    pub tables_loaded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

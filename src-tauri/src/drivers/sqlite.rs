@@ -110,16 +110,8 @@ fn rows_to_query_result(
     }
 }
 
-#[async_trait]
-impl SqlDatabaseDriver for SqliteDriver {
-    async fn test_ping(&self) -> Result<String> {
-        let ver: String = sqlx::query_scalar("SELECT sqlite_version()")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(format!("SQLite {ver}"))
-    }
-
-    async fn list_object_tree(&self, connection_id: &str) -> Result<ObjectTree> {
+impl SqliteDriver {
+    async fn query_tables(&self) -> Result<Vec<TableObject>> {
         let raw_tables: Vec<(String, String)> = sqlx::query_as(
             "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
         )
@@ -139,15 +131,34 @@ impl SqlDatabaseDriver for SqliteDriver {
                 row_estimate: cnt,
             });
         }
+        Ok(tables)
+    }
+}
 
+#[async_trait]
+impl SqlDatabaseDriver for SqliteDriver {
+    async fn test_ping(&self) -> Result<String> {
+        let ver: String = sqlx::query_scalar("SELECT sqlite_version()")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(format!("SQLite {ver}"))
+    }
+
+    async fn list_object_tree(&self, connection_id: &str) -> Result<ObjectTree> {
+        let tables = self.query_tables().await?;
         Ok(ObjectTree {
             connection_id: connection_id.to_string(),
             driver: DbDriver::Sqlite,
             databases: vec![DatabaseNode {
                 name: "main".to_string(),
                 tables,
+                tables_loaded: true,
             }],
         })
+    }
+
+    async fn list_database_tables(&self, _database: &str) -> Result<Vec<TableObject>> {
+        self.query_tables().await
     }
 
     async fn get_table_schema(&self, _database: Option<&str>, table_name: &str) -> Result<TableSchema> {

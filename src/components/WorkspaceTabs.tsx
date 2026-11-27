@@ -35,7 +35,14 @@ export const WorkspaceTabs: React.FC<WorkspaceTabsProps> = ({
       className="px-3 border-b flex items-center justify-between gap-2 shrink-0"
       style={{ borderColor: 'var(--border-color)', background: 'var(--island-bg)' }}
     >
-      <div className="flex items-center gap-1 overflow-x-auto nice-scroll">
+      <div
+        className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overflow-y-hidden tab-scroll"
+        onWheel={(e) => {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            e.currentTarget.scrollLeft += e.deltaY;
+          }
+        }}
+      >
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
           return (

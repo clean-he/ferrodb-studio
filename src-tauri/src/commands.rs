@@ -9,7 +9,7 @@ use crate::models::{
     ApplyDdlRequest, BatchMutationRequest, ConnectionConfig, ConnectionInput, DbDriver,
     DdlPreviewRequest, ExecuteSqlRequest, ExportRequest, ExportResult, ImportRequest, ImportResult,
     ObjectTree, PageQueryRequest, QueryHistoryEntry, QueryResult, RedisCommandResult,
-    RedisKeyDetail, RedisKeyItem, TableSchema, TestConnectionResult,
+    RedisKeyDetail, RedisKeyItem, TableObject, TableSchema, TestConnectionResult,
 };
 use crate::ssh_tunnel::ActiveTunnel;
 use crate::storage::AppStorage;
@@ -299,6 +299,18 @@ pub async fn list_object_tree(
     }
     drop(sessions);
     connect_session(state, connection_id).await
+}
+
+#[tauri::command]
+pub async fn list_database_tables(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<Vec<TableObject>, String> {
+    let drv = get_sql_driver(&state, &connection_id).await?;
+    drv.list_database_tables(&database)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

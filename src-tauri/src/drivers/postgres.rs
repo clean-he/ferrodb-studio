@@ -187,17 +187,8 @@ fn pg_rows_to_result(
     }
 }
 
-#[async_trait]
-impl SqlDatabaseDriver for PostgresDriver {
-    async fn test_ping(&self) -> Result<String> {
-        let ver: String = sqlx::query_scalar("SELECT version()")
-            .fetch_one(&self.pool)
-            .await?;
-        let short = ver.split(',').next().unwrap_or(&ver).to_string();
-        Ok(short)
-    }
-
-    async fn list_object_tree(&self, connection_id: &str) -> Result<ObjectTree> {
+impl PostgresDriver {
+    async fn query_tables(&self) -> Result<Vec<TableObject>> {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT table_schema, table_name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END \
              FROM information_schema.tables \
@@ -207,7 +198,7 @@ impl SqlDatabaseDriver for PostgresDriver {
         .fetch_all(&self.pool)
         .await?;
 
-        let tables = rows
+        Ok(rows
             .into_iter()
             .map(|(schema, name, kind)| {
                 let display = if schema == "public" {
@@ -221,16 +212,35 @@ impl SqlDatabaseDriver for PostgresDriver {
                     row_estimate: None,
                 }
             })
-            .collect();
+            .collect())
+    }
+}
 
+#[async_trait]
+impl SqlDatabaseDriver for PostgresDriver {
+    async fn test_ping(&self) -> Result<String> {
+        let ver: String = sqlx::query_scalar("SELECT version()")
+            .fetch_one(&self.pool)
+            .await?;
+        let short = ver.split(',').next().unwrap_or(&ver).to_string();
+        Ok(short)
+    }
+
+    async fn list_object_tree(&self, connection_id: &str) -> Result<ObjectTree> {
+        let tables = self.query_tables().await?;
         Ok(ObjectTree {
             connection_id: connection_id.to_string(),
             driver: DbDriver::Postgres,
             databases: vec![DatabaseNode {
                 name: self.database.clone(),
                 tables,
+                tables_loaded: true,
             }],
         })
+    }
+
+    async fn list_database_tables(&self, _database: &str) -> Result<Vec<TableObject>> {
+        self.query_tables().await
     }
 
     async fn get_table_schema(&self, _database: Option<&str>, table_name: &str) -> Result<TableSchema> {
@@ -332,8 +342,35 @@ impl SqlDatabaseDriver for PostgresDriver {
             .map(|w| format!(" WHERE {w}"))
             .unwrap_or_default();
 
-        let count_sql = format!("SELECT COUNT(*) FROM {qtable}{where_sql}");
-        let total: i64 = sqlx::query_scalar(&count_sql).fetch_one(&self.pool).await?;
+        let (schema_name, tbl_only) = self.split_schema_table(&req.table_name);
+        let mut fast_total: Option<i64> = None;
+        if where_sql.is_empty() {
+            let est: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT CAST(c.reltuples AS BIGINT) \
+                 FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2",
+            )
+            .bind(schema_name)
+            .bind(tbl_only)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+            if let Some(n) = est {
+                if n >= 50_000 {
+                    fast_total = Some(n);
+                }
+            }
+        }
+        let total: i64 = match fast_total {
+            Some(n) => n,
+            None => {
+                let count_sql = format!("SELECT COUNT(*) FROM {qtable}{where_sql}");
+                sqlx::query_scalar(&count_sql).fetch_one(&self.pool).await?
+            }
+        };
 
         let order_sql = if let Some(sc) = req.sort_column.as_deref().filter(|s| !s.is_empty()) {
             let dir = if req.sort_dir.as_deref().map(|d| d.eq_ignore_ascii_case("desc")).unwrap_or(false) {

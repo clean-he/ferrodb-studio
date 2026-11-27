@@ -27,10 +27,12 @@ interface SidebarIslandProps {
   trees: Record<string, ObjectTree>;
   connectedIds: Set<string>;
   connectingId: string | null;
+  loadingDbKeys: Set<string>;
   onConnect: (conn: ConnectionConfig) => void;
   onSelectConnection: (connId: string) => void;
   onDisconnect: (connId: string) => void;
   onRefreshTree: (connId: string) => void;
+  onLoadDatabaseTables: (connId: string, database: string, force?: boolean) => Promise<void>;
   onEditConnection: (conn: ConnectionConfig) => void;
   onDeleteConnection: (conn: ConnectionConfig) => void;
   onOpenTableData: (conn: ConnectionConfig, database: string, tableName: string) => void;
@@ -78,10 +80,12 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
   trees,
   connectedIds,
   connectingId,
+  loadingDbKeys,
   onConnect,
   onSelectConnection,
   onDisconnect,
   onRefreshTree,
+  onLoadDatabaseTables,
   onEditConnection,
   onDeleteConnection,
   onOpenTableData,
@@ -94,7 +98,7 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
 }) => {
   const [filter, setFilter] = useState('');
   const [expandedConns, setExpandedConns] = useState<Set<string>>(new Set());
-  const [collapsedDbs, setCollapsedDbs] = useState<Set<string>>(new Set());
+  const [expandedDbs, setExpandedDbs] = useState<Set<string>>(new Set());
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
   const prevConnectedRef = useRef<Set<string>>(new Set());
@@ -175,13 +179,18 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
     });
   };
 
-  const toggleDb = (key: string) => {
-    setCollapsedDbs((prev) => {
+  const toggleDb = (connId: string, dbName: string, tablesLoaded?: boolean) => {
+    const key = `${connId}:${dbName}`;
+    const willExpand = !expandedDbs.has(key);
+    setExpandedDbs((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (willExpand) next.add(key);
+      else next.delete(key);
       return next;
     });
+    if (willExpand && tablesLoaded === false) {
+      void onLoadDatabaseTables(connId, dbName);
+    }
   };
 
   const openContextMenu = (e: React.MouseEvent, target: ContextTarget) => {
@@ -266,12 +275,13 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
 
     if (t.kind === 'database') {
       const dbKey = `${t.conn.id}:${t.database}`;
-      const isCollapsed = collapsedDbs.has(dbKey);
+      const isExpanded = expandedDbs.has(dbKey);
+      const dbNode = trees[t.conn.id]?.databases.find((d) => d.name === t.database);
       const items: MenuItem[] = [
         {
-          label: isCollapsed ? '展开数据库' : '收起数据库',
-          icon: isCollapsed ? <FolderOpen size={13} /> : <FolderMinus size={13} />,
-          onClick: () => toggleDb(dbKey),
+          label: isExpanded ? '收起数据库' : '展开数据库',
+          icon: isExpanded ? <FolderMinus size={13} /> : <FolderOpen size={13} />,
+          onClick: () => toggleDb(t.conn.id, t.database, dbNode?.tablesLoaded),
         },
         {
           label: '新建数据表',
@@ -284,10 +294,10 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
           onClick: () => onNewSqlForConn(t.conn, t.database),
         },
         {
-          label: '刷新对象树',
+          label: '刷新表清单',
           icon: <RefreshCw size={13} />,
           dividerBefore: true,
-          onClick: () => onRefreshTree(t.conn.id),
+          onClick: () => void onLoadDatabaseTables(t.conn.id, t.database, true),
         },
       ];
       if (
@@ -337,14 +347,16 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
     ];
   }, [
     ctxMenu,
+    trees,
     connectedIds,
     expandedConns,
-    collapsedDbs,
+    expandedDbs,
     onConnect,
     onSelectConnection,
     onNewDatabase,
     onDropDatabase,
     onDropTable,
+    onLoadDatabaseTables,
     onNewSqlForConn,
     onRefreshTree,
     onDisconnect,
@@ -475,15 +487,18 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
                     >
                       {tree.databases.map((db) => {
                         const dbKey = `${conn.id}:${db.name}`;
-                        const collapsed = !hasFilter && collapsedDbs.has(dbKey);
+                        const isLoadingDb = loadingDbKeys.has(dbKey);
                         const dbMatches = db.name.toLowerCase().includes(q);
                         const connMatches = conn.name.toLowerCase().includes(q);
+                        const matchingTables = hasFilter
+                          ? db.tables.filter((t) => t.name.toLowerCase().includes(q))
+                          : db.tables;
+                        const isDbExpanded =
+                          expandedDbs.has(dbKey) || (hasFilter && matchingTables.length > 0);
                         const tables =
-                          q && !dbMatches && !connMatches
-                            ? db.tables.filter((t) => t.name.toLowerCase().includes(q))
-                            : db.tables;
+                          hasFilter && !dbMatches && !connMatches ? matchingTables : db.tables;
 
-                        if (q && !dbMatches && !connMatches && tables.length === 0) {
+                        if (hasFilter && !dbMatches && !connMatches && matchingTables.length === 0) {
                           return null;
                         }
 
@@ -493,56 +508,81 @@ export const SidebarIsland: React.FC<SidebarIslandProps> = ({
                               data-ferro-ctx-target="true"
                               className="flex items-center gap-1.5 px-1.5 py-1 rounded-lg text-xs font-semibold cursor-pointer hover:opacity-90"
                               style={{ color: 'var(--text-secondary)' }}
-                              onClick={() => toggleDb(dbKey)}
+                              onClick={() => toggleDb(conn.id, db.name, db.tablesLoaded)}
                               onContextMenu={(e) =>
                                 openContextMenu(e, { kind: 'database', conn, database: db.name })
                               }
                             >
-                              {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                              <Database size={12} style={{ color: 'var(--accent)' }} />
-                              <span className="truncate">{db.name}</span>
+                              {isLoadingDb ? (
+                                <RefreshCw
+                                  size={12}
+                                  className="animate-spin shrink-0"
+                                  style={{ color: 'var(--accent)' }}
+                                />
+                              ) : isDbExpanded ? (
+                                <ChevronDown size={13} className="shrink-0" />
+                              ) : (
+                                <ChevronRight size={13} className="shrink-0" />
+                              )}
+                              <Database size={12} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                              <span className="truncate flex-1">{db.name}</span>
+                              {db.tablesLoaded !== false && db.tables.length > 0 && (
+                                <span className="mono-num text-[11px] opacity-55 shrink-0">
+                                  {db.tables.length}
+                                </span>
+                              )}
                             </div>
 
-                            {!collapsed && (
+                            {isDbExpanded && (
                               <div className="pl-3 space-y-0.5">
-                                {tables.map((tbl) => (
+                                {isLoadingDb && tables.length === 0 ? (
                                   <div
-                                    key={tbl.name}
-                                    data-ferro-ctx-target="true"
-                                    className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg text-xs cursor-pointer transition"
-                                    style={{ color: 'var(--text-secondary)' }}
-                                    onClick={() => onOpenTableData(conn, db.name, tbl.name)}
-                                    onContextMenu={(e) =>
-                                      openContextMenu(e, {
-                                        kind: 'table',
-                                        conn,
-                                        database: db.name,
-                                        tableName: tbl.name,
-                                        tableKind: tbl.kind === 'view' ? 'view' : 'table',
-                                      })
-                                    }
-                                    onMouseEnter={(e) => {
-                                      e.currentTarget.style.background = 'var(--surface-hover)';
-                                    }}
-                                    onMouseLeave={(e) => {
-                                      e.currentTarget.style.background = 'transparent';
-                                    }}
+                                    className="px-2 py-1 text-[11px]"
+                                    style={{ color: 'var(--text-muted)' }}
                                   >
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      {tbl.kind === 'view' ? (
-                                        <Eye size={13} style={{ color: 'var(--accent)' }} />
-                                      ) : (
-                                        <Table2 size={13} style={{ color: 'var(--text-muted)' }} />
-                                      )}
-                                      <span className="truncate font-medium">{tbl.name}</span>
-                                    </div>
-                                    {tbl.rowEstimate !== null && tbl.rowEstimate !== undefined && (
-                                      <span className="mono-num text-xs opacity-65 shrink-0">
-                                        {tbl.rowEstimate}
-                                      </span>
-                                    )}
+                                    加载表清单...
                                   </div>
-                                ))}
+                                ) : tables.length === 0 && db.tablesLoaded !== false ? (
+                                  <div
+                                    className="px-2 py-1 text-[11px]"
+                                    style={{ color: 'var(--text-muted)' }}
+                                  >
+                                    暂无数据表
+                                  </div>
+                                ) : (
+                                  tables.map((tbl) => (
+                                    <div
+                                      key={tbl.name}
+                                      data-ferro-ctx-target="true"
+                                      className="tree-row flex items-center justify-between gap-1 px-2 py-1 rounded-lg text-xs cursor-pointer transition"
+                                      style={{ color: 'var(--text-secondary)' }}
+                                      onClick={() => onOpenTableData(conn, db.name, tbl.name)}
+                                      onContextMenu={(e) =>
+                                        openContextMenu(e, {
+                                          kind: 'table',
+                                          conn,
+                                          database: db.name,
+                                          tableName: tbl.name,
+                                          tableKind: tbl.kind === 'view' ? 'view' : 'table',
+                                        })
+                                      }
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        {tbl.kind === 'view' ? (
+                                          <Eye size={13} style={{ color: 'var(--accent)' }} />
+                                        ) : (
+                                          <Table2 size={13} style={{ color: 'var(--text-muted)' }} />
+                                        )}
+                                        <span className="truncate font-medium">{tbl.name}</span>
+                                      </div>
+                                      {tbl.rowEstimate !== null && tbl.rowEstimate !== undefined && (
+                                        <span className="mono-num text-xs opacity-65 shrink-0">
+                                          {tbl.rowEstimate}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))
+                                )}
                               </div>
                             )}
                           </div>

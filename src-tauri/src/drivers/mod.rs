@@ -6,7 +6,8 @@ pub mod sqlite;
 
 use crate::ddl::quote_ident;
 use crate::models::{
-    ConnectionConfig, DbDriver, ObjectTree, PageQueryRequest, QueryResult, RowMutation, TableSchema,
+    ConnectionConfig, DbDriver, ObjectTree, PageQueryRequest, QueryResult, RowMutation, TableObject,
+    TableSchema,
 };
 use anyhow::Result;
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use serde_json::Value;
 pub trait SqlDatabaseDriver: Send + Sync {
     async fn test_ping(&self) -> Result<String>;
     async fn list_object_tree(&self, connection_id: &str) -> Result<ObjectTree>;
+    async fn list_database_tables(&self, database: &str) -> Result<Vec<TableObject>>;
     async fn get_table_schema(&self, database: Option<&str>, table_name: &str) -> Result<TableSchema>;
     async fn fetch_table_page(&self, req: &PageQueryRequest) -> Result<QueryResult>;
     async fn apply_mutations(

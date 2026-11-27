@@ -44,6 +44,7 @@ pub fn run() {
             commands::connect_session,
             commands::disconnect_session,
             commands::list_object_tree,
+            commands::list_database_tables,
             commands::fetch_table_page,
             commands::get_table_schema,
             commands::apply_table_mutations,

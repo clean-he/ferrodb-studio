@@ -436,11 +436,34 @@
     position: absolute;
     left: 10px;
     right: 10px;
-    bottom: -2px;
+    bottom: 0;
     height: 2px;
     background: var(--accent);
     box-shadow: 0 0 12px 1px var(--accent);
   }
+
+  .tree-row {
+    background: transparent;
+  }
+
+  .tree-row:hover {
+    background: var(--surface-hover);
+  }
+}
+
+/* Compact horizontal scrollbar for workspace tabs */
+.tab-scroll::-webkit-scrollbar {
+  height: 3px;
+  width: 0;
+}
+
+.tab-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+.tab-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 /* Nice scrollbars */

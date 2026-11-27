@@ -37,6 +37,10 @@ export const App: React.FC = () => {
   const [trees, setTrees] = useState<Record<string, ObjectTree>>({});
   const [connectedIds, setConnectedIds] = useState<Set<string>>(new Set());
   const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [loadingDbKeys, setLoadingDbKeys] = useState<Set<string>>(new Set());
+  const treesRef = useRef(trees);
+  treesRef.current = trees;
+  const loadingDbKeysRef = useRef<Set<string>>(new Set());
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -129,30 +133,14 @@ export const App: React.FC = () => {
         setTrees((prev) => ({ ...prev, [conn.id]: tree }));
         setConnectedIds((prev) => new Set(prev).add(conn.id));
 
-        if (autoOpenFirst) {
-          if (conn.driver === 'redis') {
-            openOrFocusTab({
-              id: `redis:${conn.id}`,
-              kind: 'redis',
-              title: `${conn.name} · Redis`,
-              connectionId: conn.id,
-              driver: 'redis',
-            });
-          } else {
-            const db = tree.databases[0];
-            const firstTbl = db?.tables[0];
-            if (db && firstTbl) {
-              openOrFocusTab({
-                id: `data:${conn.id}:${db.name}:${firstTbl.name}`,
-                kind: 'data',
-                title: firstTbl.name,
-                connectionId: conn.id,
-                driver: conn.driver,
-                database: db.name,
-                tableName: firstTbl.name,
-              });
-            }
-          }
+        if (autoOpenFirst && conn.driver === 'redis') {
+          openOrFocusTab({
+            id: `redis:${conn.id}`,
+            kind: 'redis',
+            title: `${conn.name} · Redis`,
+            connectionId: conn.id,
+            driver: 'redis',
+          });
         }
       } catch (err) {
         notify(`连接 "${conn.name}" 失败: ${String(err)}`, true);
@@ -252,10 +240,56 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleLoadDatabaseTables = useCallback(
+    async (connId: string, database: string, force = false) => {
+      const dbKey = `${connId}:${database}`;
+      if (loadingDbKeysRef.current.has(dbKey)) return;
+      const curDb = treesRef.current[connId]?.databases.find((d) => d.name === database);
+      if (!force && curDb && curDb.tablesLoaded !== false) return;
+
+      loadingDbKeysRef.current.add(dbKey);
+      setLoadingDbKeys(new Set(loadingDbKeysRef.current));
+      try {
+        const tables = await api.listDatabaseTables(connId, database);
+        setTrees((prev) => {
+          const existing = prev[connId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [connId]: {
+              ...existing,
+              databases: existing.databases.map((db) =>
+                db.name === database ? { ...db, tables, tablesLoaded: true } : db,
+              ),
+            },
+          };
+        });
+      } catch (err) {
+        notify(`加载库 "${database}" 表清单失败: ${String(err)}`, true);
+      } finally {
+        loadingDbKeysRef.current.delete(dbKey);
+        setLoadingDbKeys(new Set(loadingDbKeysRef.current));
+      }
+    },
+    [notify],
+  );
+
   const handleRefreshTree = async (connId: string) => {
     try {
-      const tree = await api.listObjectTree(connId);
-      setTrees((prev) => ({ ...prev, [connId]: tree }));
+      const prevTree = treesRef.current[connId];
+      const loadedDbNames = new Set(
+        (prevTree?.databases ?? [])
+          .filter((d) => d.tablesLoaded !== false)
+          .map((d) => d.name),
+      );
+      const freshTree = await api.listObjectTree(connId);
+      setTrees((prev) => ({ ...prev, [connId]: freshTree }));
+      const toReload = freshTree.databases
+        .filter((d) => d.tablesLoaded === false && loadedDbNames.has(d.name))
+        .map((d) => d.name);
+      if (toReload.length > 0) {
+        await Promise.all(toReload.map((db) => handleLoadDatabaseTables(connId, db, true)));
+      }
       notify('对象树已刷新');
     } catch (err) {
       notify(`刷新对象树失败: ${String(err)}`, true);
@@ -327,8 +361,7 @@ export const App: React.FC = () => {
                 t.database === database &&
                 t.tableName === tableName,
             );
-            const tree = await api.listObjectTree(conn.id);
-            setTrees((prev) => ({ ...prev, [conn.id]: tree }));
+            await handleLoadDatabaseTables(conn.id, database, true);
             notify(`已删除${kindLabel} "${tableName}"`);
           } catch (err) {
             notify(`删除${kindLabel}失败: ${String(err)}`, true);
@@ -458,8 +491,11 @@ export const App: React.FC = () => {
       });
       const tree = trees[c.id];
       if (tree) {
+        let tableCmdCount = 0;
         for (const db of tree.databases) {
           for (const t of db.tables) {
+            if (tableCmdCount >= 300) break;
+            tableCmdCount += 1;
             cmds.push({
               id: `tbl-${c.id}-${db.name}-${t.name}`,
               label: `${c.name} / ${db.name} → ${t.name}`,
@@ -476,6 +512,7 @@ export const App: React.FC = () => {
                 }),
             });
           }
+          if (tableCmdCount >= 300) break;
         }
       }
     }
@@ -541,10 +578,12 @@ export const App: React.FC = () => {
           trees={trees}
           connectedIds={connectedIds}
           connectingId={connectingId}
+          loadingDbKeys={loadingDbKeys}
           onConnect={(c) => connectAndOpen(c, true)}
           onSelectConnection={(id) => setActiveConnId(id)}
           onDisconnect={handleDisconnect}
           onRefreshTree={handleRefreshTree}
+          onLoadDatabaseTables={handleLoadDatabaseTables}
           onEditConnection={(c) => {
             setEditingConn(c);
             setConnModalOpen(true);
@@ -740,7 +779,11 @@ export const App: React.FC = () => {
                       tableName={tab.tableName}
                       isNewTable={tab.isNewTable}
                       onMetricsChange={updateTabMetrics}
-                      onTableCreatedOrAltered={() => handleRefreshTree(tabConn.id)}
+                      onTableCreatedOrAltered={() =>
+                        tab.database
+                          ? void handleLoadDatabaseTables(tabConn.id, tab.database, true)
+                          : void handleRefreshTree(tabConn.id)
+                      }
                       onRequestProdConfirm={(ddlSql, onConfirm) =>
                         setConfirmState({ open: true, isProd: true, sql: ddlSql, onConfirm })
                       }

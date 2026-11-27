@@ -63,6 +63,7 @@ export interface TableObject {
 export interface DatabaseNode {
   name: string;
   tables: TableObject[];
+  tablesLoaded?: boolean;
 }
 
 export interface ObjectTree {

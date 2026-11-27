@@ -157,7 +157,7 @@ export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
         objectTree?.databases.find((d) => d.name === database) ?? objectTree?.databases?.[0];
       if (!dbNode) return;
       const nextMap: Record<string, string[]> = {};
-      const topTables = dbNode.tables.slice(0, 24);
+      const topTables = dbNode.tables.slice(0, 10);
       await Promise.all(
         topTables.map(async (t) => {
           try {
