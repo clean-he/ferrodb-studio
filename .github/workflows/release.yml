@@ -32,6 +32,19 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Read Chinese release notes
+        id: notes
+        shell: pwsh
+        run: |
+          if (Test-Path "RELEASE_NOTES.md") {
+            $content = Get-Content -Path "RELEASE_NOTES.md" -Raw -Encoding UTF8
+          } else {
+            $content = "### 本次更新`n请前往 Releases 页面查看详细更新日志。"
+          }
+          "body<<RELEASE_NOTES_EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $content.TrimEnd() | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "RELEASE_NOTES_EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -41,7 +54,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'FerroDB Studio v__VERSION__'
-          releaseBody: 'Download the installer below. Existing FerroDB Studio installations with auto-updater enabled will update automatically.'
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

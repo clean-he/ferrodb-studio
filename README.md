@@ -34,7 +34,7 @@
 
 发布新版本流程：
 
-1. 同步更新以下三处版本号（例如 `0.1.1`）：
+1. 同步更新以下版本号（例如 `0.1.3`）以及中文更新日志 [RELEASE_NOTES.md](./RELEASE_NOTES.md)：
    - `package.json` 中的 `"version"`
    - `src-tauri/tauri.conf.json` 中的 `"version"`
    - `src-tauri/Cargo.toml` 中的 `version`

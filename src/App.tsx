@@ -112,7 +112,7 @@ export const App: React.FC = () => {
   }, []);
 
   const connectAndOpen = useCallback(
-    async (conn: ConnectionConfig, autoOpenFirst = true) => {
+    async (conn: ConnectionConfig, autoOpenFirst = true): Promise<ObjectTree | null> => {
       setActiveConnId(conn.id);
       if (connectedIds.has(conn.id)) {
         if (conn.driver === 'redis') {
@@ -124,7 +124,7 @@ export const App: React.FC = () => {
             driver: 'redis',
           });
         }
-        return;
+        return treesRef.current[conn.id] ?? null;
       }
 
       setConnectingId(conn.id);
@@ -132,6 +132,17 @@ export const App: React.FC = () => {
         const tree = await api.connectSession(conn.id);
         setTrees((prev) => ({ ...prev, [conn.id]: tree }));
         setConnectedIds((prev) => new Set(prev).add(conn.id));
+
+        const firstDb = tree.databases[0]?.name;
+        if (firstDb) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.kind === 'sql' && t.connectionId === conn.id && !t.database
+                ? { ...t, database: firstDb }
+                : t,
+            ),
+          );
+        }
 
         if (autoOpenFirst && conn.driver === 'redis') {
           openOrFocusTab({
@@ -142,8 +153,10 @@ export const App: React.FC = () => {
             driver: 'redis',
           });
         }
+        return tree;
       } catch (err) {
         notify(`连接 "${conn.name}" 失败: ${String(err)}`, true);
+        return null;
       } finally {
         setConnectingId(null);
       }
@@ -272,6 +285,67 @@ export const App: React.FC = () => {
       }
     },
     [notify],
+  );
+
+  const sqlConnections = useMemo(
+    () => connections.filter((c) => c.driver !== 'redis'),
+    [connections],
+  );
+
+  const handleChangeSqlTabTarget = useCallback(
+    async (tabId: string, nextConnId: string, nextDatabase?: string) => {
+      const targetConn = connections.find((c) => c.id === nextConnId);
+      if (!targetConn) return;
+      setActiveConnId(targetConn.id);
+
+      if (!connectedIds.has(targetConn.id)) {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  connectionId: targetConn.id,
+                  driver: targetConn.driver,
+                  database: undefined,
+                  title: `查询 · ${targetConn.name}`,
+                }
+              : t,
+          ),
+        );
+        const tree = await connectAndOpen(targetConn, false);
+        const resolvedDb = nextDatabase ?? tree?.databases?.[0]?.name;
+        setTabs((prev) =>
+          prev.map((t) => (t.id === tabId ? { ...t, database: resolvedDb } : t)),
+        );
+        const dbNode = tree?.databases.find((d) => d.name === resolvedDb);
+        if (resolvedDb && dbNode?.tablesLoaded === false) {
+          void handleLoadDatabaseTables(targetConn.id, resolvedDb);
+        }
+        return;
+      }
+
+      const tree = treesRef.current[targetConn.id];
+      const resolvedDb =
+        nextDatabase !== undefined ? nextDatabase : tree?.databases?.[0]?.name;
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                connectionId: targetConn.id,
+                driver: targetConn.driver,
+                database: resolvedDb,
+                title: `查询 · ${targetConn.name}`,
+              }
+            : t,
+        ),
+      );
+      const dbNode = tree?.databases.find((d) => d.name === resolvedDb);
+      if (resolvedDb && dbNode?.tablesLoaded === false) {
+        void handleLoadDatabaseTables(targetConn.id, resolvedDb);
+      }
+    },
+    [connections, connectedIds, connectAndOpen, handleLoadDatabaseTables],
   );
 
   const handleRefreshTree = async (connId: string) => {
@@ -759,10 +833,15 @@ export const App: React.FC = () => {
                     <SqlWorkbenchView
                       tabId={tab.id}
                       conn={tabConn}
+                      connections={sqlConnections}
+                      connectedIds={connectedIds}
+                      connectingId={connectingId}
                       database={tab.database}
                       initialSql={tab.initialSql}
                       objectTree={trees[tabConn.id]}
                       polarity={polarity}
+                      onChangeTarget={handleChangeSqlTabTarget}
+                      onConnectConn={(c) => void connectAndOpen(c, false)}
                       onMetricsChange={updateTabMetrics}
                       onOpenExportSql={(sqlText) =>
                         setTransferState({ open: true, mode: 'export', sql: sqlText })

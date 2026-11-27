@@ -18,8 +18,9 @@ import {
   placeholder,
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
-import { Download, Play, Sparkles, Trash2 } from 'lucide-react';
+import { Database, Download, Play, Sparkles, Trash2 } from 'lucide-react';
 import { api } from '../api/tauri';
+import { DriverBadge } from './DriverBadge';
 import type {
   CapsuleMetrics,
   ConnectionConfig,
@@ -32,10 +33,15 @@ import type {
 interface SqlWorkbenchViewProps {
   tabId: string;
   conn: ConnectionConfig;
+  connections: ConnectionConfig[];
+  connectedIds: Set<string>;
+  connectingId: string | null;
   database?: string;
   initialSql?: string;
   objectTree?: ObjectTree;
   polarity: ThemePolarity;
+  onChangeTarget: (tabId: string, nextConnId: string, nextDatabase?: string) => void;
+  onConnectConn: (conn: ConnectionConfig) => void;
   onMetricsChange: (tabId: string, metrics: CapsuleMetrics) => void;
   onOpenExportSql: (sqlText: string) => void;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -116,10 +122,15 @@ function makeEditorTheme(polarity: ThemePolarity) {
 export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
   tabId,
   conn,
+  connections,
+  connectedIds,
+  connectingId,
   database,
   initialSql,
   objectTree,
   polarity,
+  onChangeTarget,
+  onConnectConn,
   onMetricsChange,
   onOpenExportSql,
   onNotify,
@@ -155,7 +166,10 @@ export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
     async function loadAutocompleteSchema() {
       const dbNode =
         objectTree?.databases.find((d) => d.name === database) ?? objectTree?.databases?.[0];
-      if (!dbNode) return;
+      if (!dbNode || dbNode.tables.length === 0) {
+        if (!cancelled) setSchemaMap({});
+        return;
+      }
       const nextMap: Record<string, string[]> = {};
       const topTables = dbNode.tables.slice(0, 10);
       await Promise.all(
@@ -342,10 +356,10 @@ export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
     onMetricsChange(tabId, {
       rowLabel: result ? `返回 ${result.rows.length} 行` : 'SQL 就绪',
       latencyMs: result?.executionMs ?? 0,
-      statusText: result ? result.message : `${conn.driver.toUpperCase()} 工作台`,
+      statusText: result ? result.message : `${conn.name}${database ? ` / ${database}` : ''}`,
       pendingCount: 0,
     });
-  }, [tabId, result, conn.driver, onMetricsChange]);
+  }, [tabId, result, conn.name, database, onMetricsChange]);
 
   const setEditorDoc = (text: string) => {
     setSqlText(text);
@@ -418,6 +432,55 @@ export const SqlWorkbenchView: React.FC<SqlWorkbenchViewProps> = ({
               <span>导出结果</span>
             </button>
           )}
+
+          <span className="w-px h-5 mx-0.5" style={{ background: 'var(--border-color)' }} />
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <DriverBadge driver={conn.driver} />
+            <select
+              value={conn.id}
+              onChange={(e) => onChangeTarget(tabId, e.target.value)}
+              className="input-ferro py-1 text-xs max-w-[190px]"
+              title="切换查询连接"
+            >
+              {connections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {connectedIds.has(c.id) ? '' : ' (未连接)'}
+                </option>
+              ))}
+            </select>
+
+            {!connectedIds.has(conn.id) && (
+              <button
+                type="button"
+                disabled={connectingId === conn.id}
+                onClick={() => onConnectConn(conn)}
+                className="btn-ferro disabled:opacity-50"
+              >
+                {connectingId === conn.id ? '连接中...' : '连接'}
+              </button>
+            )}
+
+            {connectedIds.has(conn.id) && (objectTree?.databases?.length ?? 0) > 0 && (
+              <div className="flex items-center gap-1.5">
+                <Database size={13} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                <select
+                  value={database ?? ''}
+                  onChange={(e) => onChangeTarget(tabId, conn.id, e.target.value || undefined)}
+                  className="input-ferro py-1 text-xs font-mono max-w-[180px]"
+                  title="切换当前数据库"
+                >
+                  {!database && <option value="">选择数据库...</option>}
+                  {objectTree?.databases.map((db) => (
+                    <option key={db.name} value={db.name}>
+                      {db.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
